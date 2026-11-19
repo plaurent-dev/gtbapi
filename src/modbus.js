@@ -54,6 +54,31 @@ const PROFILE_DEFINITIONS = {
       { name: "co2_ppm", type: "holding", address: 0x0002, count: 1, decode: "uint16" }
     ]
   },
+  "corrigo-etd2": {
+    defaultUnitId: 100,
+    // NT-50897200-CAD-O-INTEGRAL-ETD2-FR-260325, pp. 90-92: point N -> PDU N-1.
+    fields: [
+      { name: "supply_air_temperature_c", type: "input", address: 6, count: 1, decode: "int16_tenths" },
+      { name: "extract_air_temperature_c", type: "input", address: 8, count: 1, decode: "int16_tenths" },
+      { name: "outdoor_air_temperature_c", type: "input", address: 0, count: 1, decode: "int16_tenths" },
+      { name: "water_coil_temperature_c", type: "input", address: 18, count: 1, decode: "int16_tenths" },
+      { name: "supply_air_flow_m3_h", type: "input", address: 14, count: 1, decode: "uint16" },
+      { name: "extract_air_flow_m3_h", type: "input", address: 15, count: 1, decode: "uint16" },
+      { name: "supply_duct_pressure_pa", type: "input", address: 12, count: 1, decode: "uint16_tenths" },
+      { name: "extract_duct_pressure_pa", type: "input", address: 13, count: 1, decode: "uint16_tenths" },
+      { name: "heating_valve_signal_v", type: "input", address: 118, count: 1, decode: "uint16_tenths" },
+      { name: "cooling_valve_signal_v", type: "input", address: 120, count: 1, decode: "uint16_tenths" },
+      ...[
+        ["alarm_any", 184], ["alarm_filter", 38], ["alarm_supply_fan", 33],
+        ["alarm_extract_fan", 34], ["alarm_fire", 42], ["alarm_heat_exchanger", 61],
+        ["alarm_frost", 57], ["alarm_electric_heater_overheat", 55],
+        ["high_speed_override", 8], ["boost_override", 14], ["heat_exchanger_running", 28]
+      ].map(([name, point]) => ({ name, type: "discrete", address: point - 1, count: 1, decode: "bit" })),
+      { name: "cav_command", type: "holding", address: 610, count: 1, decode: "uint16" },
+      { name: "vav_command", type: "holding", address: 515, count: 1, decode: "uint16" },
+      { name: "cop_command", type: "holding", address: 882, count: 1, decode: "uint16" }
+    ]
+  },
   "tuf-2000m": {
     defaultUnitId: 1,
     fields: [
@@ -343,15 +368,24 @@ async function readDeviceProfile({
         readResult = await client.readInputRegisters(field.address, field.count);
       } else if (field.type === "coil") {
         readResult = await client.readCoils(field.address, field.count);
+      } else if (field.type === "discrete") {
+        readResult = await client.readDiscreteInputs(field.address, field.count);
       } else {
         throw new Error(`Unsupported field type: ${field.type}`);
       }
 
       if (field.decode === "bit") {
-        const bit = readResult.data[0];
-        if (![true, false, 0, 1].includes(bit)) throw new Error("Etat de relais invalide");
+        const bit = readResult.data?.[0];
+        if (![true, false, 0, 1].includes(bit)) throw new Error(field.type === "discrete"
+          ? `Reponse CORRIGO invalide : ${field.name}` : "Etat de relais invalide");
         output[field.name] = Number(bit);
-      } else output[field.name] = decodeByType(field.decode, readResult.data);
+      } else {
+        if (profile === "corrigo-etd2" && (!Array.isArray(readResult.data) || readResult.data.length !== field.count
+          || readResult.data.some(value => !Number.isInteger(value) || value < 0 || value > 65535))) {
+          throw new Error(`Reponse CORRIGO invalide : ${field.name}`);
+        }
+        output[field.name] = decodeByType(field.decode, readResult.data);
+      }
     }
 
     return {

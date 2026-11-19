@@ -308,6 +308,79 @@ curl "http://localhost:3000/api/v1/meter/read-profile?host=192.168.1.20&profile=
 
 Le profil utilise les registres Holding (fonction Modbus 03). Les numéros de registre du manuel sont convertis en adresses Modbus commençant à zéro. La liaison série RTU du TUF est à configurer par défaut en `9600, 8N1` (parité None), avec le même débit, la même parité et le même nombre de bits d'arrêt sur la passerelle RS485. Le profil suppose l'adresse esclave `1`; remplacer `unitId` par l'adresse réelle si nécessaire. Les valeurs REAL4 et les adresses devront être vérifiées par lecture brute lors de la mise en service.
 
+### CORRIGO ETD2 / CAD O INTEGRAL : supervision en lecture seule
+
+Profil `corrigo-etd2`, selon **NT-50897200-CAD-O-INTEGRAL-ETD2-FR-260325**,
+pages 84, 90 a 92. L'ETD2 est l'afficheur ; la cible est le regulateur CORRIGO.
+Exemple de raccordement : CAD O INTEGRAL EL 45 VLD, Waveshare
+`10.107.31.4:4196`, Unit ID `100` (defaut du profil, remplacable dans la requete).
+Le port TCP et les parametres serie restent ceux du site : activer Modbus RTU
+sur le port RS485 P1 du CORRIGO et faire correspondre vitesse, parite et bits
+d'arret avec le Waveshare. Ne pas modifier automatiquement cette configuration.
+
+```bash
+curl "http://localhost:7001/api/v1/meter/read-profile?host=10.107.31.4&port=4196&unitId=100&profile=corrigo-etd2"
+```
+
+Le profil ne fait **aucune ecriture** : FC04 pour les Input Registers, FC02
+pour les Input Status et FC03 pour lire les commandes configurees. Pas de
+marche/arret, consigne modifiee, changement d'adresse ou acquittement d'alarme.
+Les numeros de points de la table sont interpretes selon la convention
+**base 1 : point N -> adresse PDU N-1**. La notice simplifiee ne fournit pas
+de capture de trame confirmant ce decalage : comparer d'abord les temperatures
+et alarmes a l'ETD2 sur site, sans bascule automatique d'adresse ou de fonction.
+
+| Valeur JSON | Point notice | Fonction / adresse PDU | Conversion |
+|---|---:|---|---|
+| `supply_air_temperature_c` | 7 | FC04 / 6 | int16 / 10, degres C |
+| `extract_air_temperature_c` | 9 | FC04 / 8 | int16 / 10, degres C |
+| `outdoor_air_temperature_c` | 1 | FC04 / 0 | int16 / 10, degres C |
+| `water_coil_temperature_c` | 19 | FC04 / 18 | int16 / 10, degres C |
+| `supply_air_flow_m3_h` | 15 | FC04 / 14 | uint16, m3/h |
+| `extract_air_flow_m3_h` | 16 | FC04 / 15 | uint16, m3/h |
+| `supply_duct_pressure_pa` | 13 | FC04 / 12 | uint16 / 10, Pa |
+| `extract_duct_pressure_pa` | 14 | FC04 / 13 | uint16 / 10, Pa |
+| `heating_valve_signal_v` | 119 | FC04 / 118 | uint16 / 10, V |
+| `cooling_valve_signal_v` | 121 | FC04 / 120 | uint16 / 10, V |
+| `alarm_any` | 184 | FC02 / 183 | 0 normal, 1 alarme |
+| `alarm_filter` | 38 | FC02 / 37 | idem |
+| `alarm_supply_fan` | 33 | FC02 / 32 | idem |
+| `alarm_extract_fan` | 34 | FC02 / 33 | idem |
+| `alarm_fire` | 42 | FC02 / 41 | idem |
+| `alarm_heat_exchanger` | 61 | FC02 / 60 | idem |
+| `alarm_frost` | 57 | FC02 / 56 | idem |
+| `alarm_electric_heater_overheat` | 55 | FC02 / 54 | idem |
+| `high_speed_override` | 8 | FC02 / 7 | 0 inactif, 1 actif |
+| `boost_override` | 14 | FC02 / 13 | idem |
+| `heat_exchanger_running` | 28 | FC02 / 27 | 0 arret, 1 marche |
+| `cav_command` | 611 | FC03 / 610 | 0 arret, 1 PV, 2 GV, 3 auto horaire, 4 boost |
+| `vav_command` | 516 | FC03 / 515 | 0 arret, 1 manuel, 2 signal externe, 3 boost, 4 auto horaire, 5 GV |
+| `cop_command` | 883 | FC03 / 882 | 0 arret, 1 PV, 2 GV, 3 auto horaire |
+
+**Mode CAV/VAV/COP inconnu : pas de determination automatique.** Le debit
+direct de soufflage est documente en CAV/VAV/COP extraction ; celui
+d'extraction en CAV/VAV/COP soufflage. Les pressions de gaine ne sont pertinentes
+que dans les modes COP correspondants. Les commandes CAV/VAV/COP lues ne sont
+ni une detection du mode actif, ni une preuve de fonctionnement des ventilateurs.
+Une sonde/option absente peut renvoyer une valeur non pertinente : comparer
+avec l'installation reelle. Les sorties de vannes sont des signaux de commande,
+pas un retour physique de position.
+
+Aucun debit n'est calcule depuis le point pression 32 : la table le duplique
+pour soufflage/extraction et son interpretation doit etre confirmee avant usage.
+La page 79 indique K=172 pour une taille 45 VL et K=186 pour 45 VT ; ne pas
+appliquer l'un de ces coefficients sans confirmer le ventilateur et le mode.
+Les heures de fonctionnement sont egalement exclues : le format/largeur ne sont
+pas precises dans cette table. La synthese d'alarme peut couvrir d'autres
+defauts (sondes, etc.) non detailles par les sept indicateurs du profil.
+
+Une erreur de communication, un point non supporte ou une reponse invalide
+fait echouer toute la lecture, sans remplacer un defaut par 0 ni retourner
+des mesures partielles. Les tests simulent les echanges Modbus ; la validation
+physique reste a faire lors de la mise en service. Aucune migration SQL.
+Le profil est automatiquement propose par `/profiles` ; mettre aussi a jour
+le portail pour les libelles, unites, alarmes et avertissements de mode.
+
 ### Capteur d'ambiance TS85-B : temperature, humidite et CO2
 
 ```bash
