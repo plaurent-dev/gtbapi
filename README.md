@@ -134,9 +134,18 @@ Cette variable ne selectionne plus de decodeur de payload. Pour les autres
 capteurs, dont l'AQS01-L, les valeurs numeriques de `object` restent
 historisees sans supposer d'unite.
 
-Aucune migration SQL ni modification du portail n'est necessaire. Redemarrer
-uniquement GTBApi apres la mise a jour et verifier une **nouvelle** trame :
-les anciennes mesures et les evenements deja dedupliques ne sont pas recalcules.
+Pour le Dragino **LHT65N-E5**, installer dans le profil ChirpStack le codec
+officiel [LHT65N](https://github.com/dragino/dragino-end-node-decoder/blob/289a6be19caf8e584c34dd2ecdf49490e9463908/LHT65N/LHT65N-chirpstack%20decoder.txt)
+avant la mise en service. Nommer le profil ChirpStack `LHT65N-E5` ou
+`Dragino-LHT65N-E5`. Son objet decode doit exposer `TempC_SHT`, `Hum_SHT` et
+`ILL_lx` comme nombres pour que le portail les associe a Temperature,
+Humidite et Eclairage. GTBApi archive deja ces valeurs numeriques de `object`
+sans decodeur local ni inference d'unite ; deployer le portail mis a jour pour
+activer la reconnaissance automatique de ce profil.
+
+Aucune migration SQL n'est necessaire. Verifier une **nouvelle** trame apres
+avoir deploye le codec ChirpStack et le portail : les anciennes mesures et les
+evenements deja dedupliques ne sont pas recalcules.
 
 Les rediffusions du meme `deduplicationId` ne dupliquent pas les mesures.
 L'abonnement demande QoS 1, avec session MQTT persistante, et l'accuse de
