@@ -139,7 +139,7 @@ officiel [LHT65N](https://github.com/dragino/dragino-end-node-decoder/blob/289a6
 avant la mise en service. Nommer le profil ChirpStack `LHT65N-E5` ou
 `Dragino-LHT65N-E5`. Son objet decode doit exposer `TempC_SHT`, `Hum_SHT` et
 `ILL_lx` comme nombres pour que le portail les associe a Temperature,
-Humidite et Eclairage. GTBApi archive deja ces valeurs numeriques de `object`
+Humidite et Luminosite. GTBApi archive deja ces valeurs numeriques de `object`
 sans decodeur local ni inference d'unite ; deployer le portail mis a jour pour
 activer la reconnaissance automatique de ce profil.
 
