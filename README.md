@@ -2,6 +2,190 @@
 
 API Node.js pour lire un compteur via le convertisseur Waveshare RS485-to-POE-Eth(B) et exposer les mesures en REST.
 
+## Thermostats NodOn : API et calendrier optionnels
+
+Le service de pilotage est **desactive par defaut**. Il ne concerne que les
+profils `NodOn-TRV-8-1-00` / `TRV-8-1-00` du tenant configure dans
+`LORAWAN_TENANT_ID`. Les autres equipements et les lectures LoRaWAN/Modbus
+restent independants. Le portail expose l'interface **Supervision > Thermostats**,
+sous Impact ; il utilise cette meme API cote serveur.
+
+### Installation manuelle et activation
+
+1. Sauvegarder la base partagee `gtb_db`. Les migrations du portail jusqu'a
+   016 doivent deja etre installees. Mettre a jour GTBApi, puis :
+
+   ```bash
+   cd /home/pierre/dev/gtbapi &&
+   git pull --ff-only &&
+   npm ci --omit=dev &&
+   sudo -u postgres psql -d gtb_db -v ON_ERROR_STOP=1 < database/017_thermostats.sql
+   ```
+
+   La migration est dans **ce depot GTBApi**, qui execute le moteur de commande.
+   Elle cree uniquement les plannings, commandes et journaux ; elle n'active
+   aucun robinet et n'envoie aucun downlink. Ne l'appliquer qu'une seule fois.
+
+2. Donner les droits au **PGUSER reel de GTBApi** (pas un nom de role d'exemple).
+   Depuis ce meme dossier, la commande suivante ne lit que le nom du role :
+
+   ```bash
+   API_PGUSER=$(node --env-file-if-exists=.env -p 'process.env.PGUSER || ""') &&
+   test -n "$API_PGUSER" &&
+   sudo -u postgres psql -d gtb_db -v ON_ERROR_STOP=1 -v control_role="$API_PGUSER" <<'SQL'
+   GRANT USAGE ON SCHEMA public TO :"control_role";
+   GRANT SELECT ON public.gtb_lorawan_devices, public.gtb_lorawan_events,
+     public.gtb_lorawan_measurements, public.gtb_objects, public.gtb_buildings,
+     public.gtb_floors TO :"control_role";
+   GRANT SELECT, INSERT, UPDATE ON public.gtb_thermostats,
+     public.gtb_thermostat_commands TO :"control_role";
+   GRANT SELECT, INSERT ON public.gtb_thermostat_audit TO :"control_role";
+   GRANT USAGE, SELECT ON SEQUENCE public.gtb_thermostat_commands_seq_seq,
+     public.gtb_thermostat_audit_id_seq TO :"control_role";
+   SQL
+   ```
+
+   Le role du portail n'a pas besoin de nouveaux droits sur ces tables,
+   sauf s'il est aussi le compte utilise par GTBApi.
+
+3. Generer un jeton prive aleatoire (par exemple `openssl rand -hex 32`).
+   Dans le fichier `.env` du serveur GTBApi :
+
+   ```dotenv
+   THERMOSTATS_ENABLED=true
+   THERMOSTAT_API_TOKEN=
+   ```
+
+   Remplir la valeur vide avec le jeton genere. Conserver la collecte
+   `LORAWAN_ENABLED=true`, ses parametres `LORAWAN_*` et la connexion `PG*`.
+   La cle gRPC ChirpStack doit autoriser **Get Device, Get Application,
+   Get Queue et Enqueue** pour ce tenant, en plus de la collecte existante.
+   Utiliser TLS pour gRPC distant et HTTPS ou un reseau prive/VPN entre les
+   services : les jetons ne doivent pas traverser Internet en clair.
+
+4. Dans `.env` du portail, mettre **le meme jeton** dans
+   `GTB_THERMOSTAT_API_TOKEN`, puis mettre a jour et redemarrer les deux services :
+
+   ```bash
+   pm2 restart gtb-api --update-env
+   git -C /home/pierre/dev/portailgtb pull --ff-only &&
+   pm2 restart cordongtb --update-env
+   ```
+
+5. Ctrl+F5, ouvrir **Thermostats** avec un compte administrateur. Verifier
+   les dates, les consignes et le robinet selectionne avant de cocher
+   **Autoriser le pilotage et appliquer ce planning** puis enregistrer.
+   Sans cette activation individuelle, le moteur ne commande rien.
+   Une premiere mise en service doit etre verifiee sur le radiateur reel.
+
+### API protegee
+
+Toutes les routes sous `/api/v1/thermostats` exigent
+`Authorization: Bearer <THERMOSTAT_API_TOKEN>`. Cette protection est
+independante des API Modbus historiques. Ne jamais exposer le jeton au navigateur.
+Le portail ajoute les controles de session et reserve les ecritures a
+`GTB_ADMIN_LOGINS`. `X-Thermostat-Actor` est un libelle d'auteur declare par
+le client de confiance, pas une authentification supplementaire ; le portail
+le remplace par le login de sa session.
+
+| Methode / chemin | Usage |
+|---|---|
+| GET `/status` | Activation globale, dernier passage du moteur et erreurs |
+| GET `/` | Robinets, placement, revision, planning, derogation et consigne remontee |
+| GET `/:devEui/journal` | 50 dernieres commandes et 50 dernieres modifications |
+| PUT `/:devEui/settings` | `{revision,request_id,enabled,settings}` |
+| POST `/:devEui/override` | `{revision,request_id,setpoint,until}` |
+| POST `/:devEui/resume` | `{revision,request_id}` : terminer la derogation |
+| POST `/:devEui/retry` | `{revision,request_id}` : redemander la consigne actuelle |
+
+`request_id` est un UUID neuf par intention utilisateur. Reutiliser le meme
+UUID et le meme corps apres une perte de reponse est idempotent. Un meme UUID
+pour un autre corps/auteur est refuse. `revision` est celle du GET precedent
+(0 avant le premier enregistrement). Un conflit retourne 409, une cible
+inconnue 404, une consigne/plage invalide 400/422 ; pas de retour de succes fictif.
+Une fin de derogation `until` ISO 8601 avec decalage est obligatoire, entre
+une minute et sept jours dans le futur. Aucun payload HEX, hote ou tenant
+arbitraire n'est accepte comme commande.
+
+Les consignes sont comprises entre **7,5 et 28,5 C**, par pas de **0,5 C**.
+`settings` contient :
+
+```json
+{
+  "timezone": "Europe/Paris",
+  "comfort": 21,
+  "reduced": 16,
+  "week": [
+    [{"start":480,"end":1080}],
+    [{"start":480,"end":1080}],
+    [{"start":480,"end":1080}],
+    [{"start":480,"end":1080}],
+    [{"start":480,"end":1080}],
+    [],
+    []
+  ],
+  "exceptions": [{"date":"2026-12-25","periods":[]}]
+}
+```
+
+Les jours vont du lundi au dimanche ; les minutes sont comptees depuis
+minuit (480 = 08:00, 1080 = 18:00). Debut inclus, fin exclue. Maximum six
+plages sans chevauchement par jour et vingt exceptions sans date dupliquee.
+Une exception remplace toute la journee. Vide = Reduit ; 0-1440 = Confort
+toute la journee. Une plage traversant minuit doit etre repartie sur deux jours.
+Le fuseau Europe/Paris est impose ; les changements heure d'ete/hiver sont
+pris en compte. Le dernier override accepte remplace le precedent, puis le
+planning redevient applicable exactement a son expiration.
+
+### Transmission, expiration et confirmation
+
+Le moteur tourne toutes les **30 secondes**, sans navigateur ouvert. Il
+utilise les verrous PostgreSQL par appareil : une seconde instance du service
+ne doit pas envoyer la meme intention. Une intention est enregistree **avant**
+l'appel reseau ; un crash ou delai depasse reste explicitement incertain.
+
+La commande binaire est F5, uniquement l'octet de consigne, tous les autres
+parametres a `80`, suivie de F4 pour demander la relecture. Port 2, classe A,
+non confirme, non prechiffre ; aucun FF, fermeture forcee, changement de mode
+ou d'intervalle radio. L'identite appareil/application/profil/tenant est
+reverifiee via gRPC avant chaque nouvel envoi.
+
+Le service ne vide **jamais** la file ChirpStack. Si elle contient deja une
+commande non expiree, meme une lecture manuelle, la nouvelle consigne attend
+son traitement ou son expiration. Une derogation plus recente remplace
+l'intention serveur mais ne peut pas retirer une commande deja partie.
+Un envoi incertain bloque les nouveaux envois jusqu'a sa date limite.
+
+Chaque item de file a une expiration, **au plus tard dans dix minutes** et
+avant tout changement de plage/fin de derogation plus proche. Le serveur
+ChirpStack doit prendre en charge `DeviceQueueItem.expires_at` ; conserver
+l'API v4 compatible avec le SDK installe. Le service n'utilise pas FlushQueue.
+Ne pas piloter simultanement les consignes depuis une autre automatisation
+ou manuellement dans ChirpStack.
+
+Une reponse HTTP **202 signifie accepte**, pas applique. Le journal distingue
+`dispatching`, `queued`, `unknown`, `expired` et `observed`.
+**Observed** signifie qu'un uplink frais a rapporte la meme consigne apres
+l'intention et avant son expiration ; ce n'est pas une preuve de chauffe
+physique ni un acquittement de transaction materielle.
+Une seule tentative est faite par plage/revision, sans spam de downlinks.
+Apres expiration ou echec, corriger la cause et utiliser **Redemander la consigne
+actuelle**, ou attendre le prochain changement de plage. Les changements
+locaux sur le robinet ne sont pas ecrases toutes les trente secondes.
+
+La desactivation individuelle arrete les **nouveaux** envois et termine la
+derogation, mais ne coupe pas le chauffage et ne supprime pas une commande deja
+en file. Celle-ci peut encore partir avant son expiration. La tete conserve
+sa derniere consigne lorsque le serveur ou la radio est indisponible : la
+reprise Reduit n'est pas garantie par une programmation embarquee.
+Choisir des consignes et protections locales adaptees au site ; ne pas
+utiliser cette programmation comme un dispositif de securite antigel.
+
+Tests : `node --test test/thermostats.test.js`. Le moteur SQL isole PGlite est
+une dependance de developpement uniquement. Les tests ne commandent aucun
+robinet reel et couvrent autorisation, revisions, changements d'heure, expiration,
+file occupee, resultat incertain, relecture et bytes du protocole.
+
 ## Carte STM8 quatre relais
 
 Le profil `stm8-4relay` cible le firmware compatible avec

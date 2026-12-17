@@ -17,6 +17,7 @@ const { discoverMeters } = require("./discovery");
 const { publishMeasurements } = require("./publisher");
 const { createProfileInventoryPool, readProfileInventory } = require("./profile-inventory");
 const { createMeasurementsPool, createMeasurementsRouter } = require("./measurements");
+const { createThermostatRouter } = require("./thermostats/router");
 
 const app = express();
 app.disable("x-powered-by");
@@ -45,6 +46,7 @@ app.use(
   })
 );
 app.use("/api/v1/meter/measurements", createMeasurementsRouter());
+app.use("/api/v1/thermostats", createThermostatRouter());
 app.use(express.json({ limit: "100kb" }));
 
 app.get("/health", (_req, res) => {
