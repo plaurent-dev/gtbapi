@@ -223,20 +223,28 @@ function decodeByType(decode, registers) {
   throw new Error(`Unsupported decode type: ${decode}`);
 }
 
+const gatewayReads = new Map();
 async function withClient(host, port, unitId, timeoutMs, fn) {
-  const client = new ModbusRTU();
-
+  const key = `${host}:${port}`, previous = gatewayReads.get(key) || Promise.resolve();
+  let release;
+  const waiting = new Promise(resolve => { release = resolve; });
+  gatewayReads.set(key, waiting);
+  await previous;
+  let client;
   try {
+    client = new ModbusRTU();
     await client.connectTCP(host, { port });
     client.setID(unitId);
     client.setTimeout(timeoutMs);
     return await fn(client);
   } finally {
     try {
-      client.close();
+      client?.close();
     } catch (_err) {
       // Ignore close errors.
     }
+    release();
+    if (gatewayReads.get(key) === waiting) gatewayReads.delete(key);
   }
 }
 
@@ -424,6 +432,24 @@ async function readDeviceProfile({
 
 const changingGateways = new Set();
 
+async function readEnergyCounters({ host, port = config.MODBUS_PORT, unitId, profile, timeoutMs = 2000 }) {
+  if (!host || !["lettel-mcx4-300ct-m", "eastron-sdm120ct"].includes(profile)
+    || !Number.isInteger(unitId) || unitId < 1 || unitId > 247) throw new Error("Invalid energy collection target");
+  const fields = PROFILE_DEFINITIONS[profile].fields.filter(field => ["import_energy_kwh", "active_power_w"].includes(field.name));
+  return withClient(host, port, unitId, timeoutMs, async client => {
+    const output = {};
+    for (const field of fields) {
+      const result = await client.readInputRegisters(field.address, field.count);
+      if (!Array.isArray(result.data) || result.data.length !== field.count
+        || result.data.some(word => !Number.isInteger(word) || word < 0 || word > 65535)) throw new Error("Invalid energy register response");
+      const value = decodeByType(field.decode, result.data);
+      if (!Number.isFinite(value) || field.name === "import_energy_kwh" && value < 0) throw new Error("Invalid energy counter value");
+      output[field.name] = value;
+    }
+    return output;
+  });
+}
+
 async function readRelayInputs({ host, port = config.MODBUS_PORT, unitId, profile, timeoutMs = config.MODBUS_TIMEOUT_MS }) {
   if (!host || profile !== "stm8-4relay" || !Number.isInteger(unitId) || unitId < 1 || unitId > 247) {
     throw Object.assign(new Error("Profil STM8 4 relais et Unit ID entre 1 et 247 requis."), { statusCode: 400 });
@@ -524,6 +550,7 @@ module.exports = {
   discoverUnitIds,
   readRawRegisters,
   readDeviceProfile,
+  readEnergyCounters,
   readRelayInputs,
   writeRelay,
   changeUnitId

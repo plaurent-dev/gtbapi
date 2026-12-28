@@ -26,6 +26,7 @@ app.locals.measurementsPool = createMeasurementsPool(config);
 app.locals.measurementsApiKey = config.MEASUREMENTS_API_KEY;
 app.locals.lorawanStatus = { enabled: false, mqttConnected: false, lastSync: null, lastEvent: null,
   error: null, syncError: null, ingestionError: null };
+app.locals.energyStatus = { enabled: false, last_run: null, error: null, interval_seconds: 60 };
 
 function zodIssues(error) {
   return error.issues.map((issue) => ({
@@ -53,6 +54,7 @@ app.get("/health", (_req, res) => {
   res.json({ status: "ok", uptime: process.uptime() });
 });
 app.get("/api/v1/lorawan/status", (req, res) => res.json(req.app.locals.lorawanStatus));
+app.get("/api/v1/energy/status", (req, res) => res.json(req.app.locals.energyStatus));
 
 const readQuerySchema = z.object({
   host: z.string().optional(),

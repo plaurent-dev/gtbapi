@@ -2,6 +2,102 @@
 
 API Node.js pour lire un compteur via le convertisseur Waveshare RS485-to-POE-Eth(B) et exposer les mesures en REST.
 
+## Collecte d'energie importee pour les projections de cout
+
+La collecte est **optionnelle et desactivee par defaut**. Apres installation
+de `database/018_energy_collection.sql`, configurer :
+
+```dotenv
+ENERGY_COLLECTION_ENABLED=true
+ENERGY_COLLECTION_SUBNET=10.107.31
+```
+
+Le moteur tourne toutes les **60 secondes**, meme portail ferme. Il lit
+uniquement `active_power_w` et `import_energy_kwh` des objets enregistres sur
+le plan (`sensor` ou `meter`, reseau `electricity`), avec profil
+`lettel-mcx4-300ct-m` ou `eastron-sdm120ct`, passerelle et Unit ID sauvegardes.
+Les autres profils ne sont pas lus par cette collecte. Maximum 200 cibles.
+Le sous-reseau valide est impose cote serveur ; aucune cible n'est fournie
+par un navigateur. Aucune commande, changement d'adresse ou remise a zero
+n'est effectue. Les connexions Modbus sont serialisees par passerelle pour
+eviter de chevaucher les lectures directes du portail.
+
+Les deux index de collecte sont propres aux **cibles physiques**
+IP/port/Unit ID/profil, pas au nom du compteur ni a son numero d'inventaire.
+Une cible partagee par des objets est lue une seule fois par passage.
+Changer de passerelle, d'adresse ou de profil utilise une autre serie ;
+les anciennes donnees ne sont pas rattachees arbitrairement a cette nouvelle
+cible. Un remplacement de materiel sur la meme adresse reste a gerer comme
+une nouvelle installation ; les diminutions d'index sont signalees comme
+une remise a zero/changement de compteur par les projections.
+
+PostgreSQL conserve les releves dans `gtb_energy_sources` et
+`gtb_energy_readings`, en UTC, avec cle unique cible/instant. Une erreur de
+lecture produit un releve en erreur, sans copie de la valeur precedente.
+Les releves ne sont pas purges automatiquement. Ils ne modifient ni
+`mesures_rs485`, ni les identifiants historiques existants : cette collecte
+sert a la rubrique Energie et aux projections sur le plan, pas au catalogue
+historique RS485 existant. Les anciennes lectures non archivees ne peuvent
+pas etre reconstruites. Les 7 jours de reference commencent a la mise en service.
+
+Le processus n'effectue pas deux passages simultanes. Un verrou PostgreSQL
+empeche une seconde instance d'envoyer les memes lectures periodiques.
+`GET /api/v1/energy/status` expose uniquement l'etat, le dernier passage,
+l'intervalle et un message d'erreur general, sans secrets. Un passage peut
+prendre plus de 60 s si le bus est lent ; le suivant n'est pas superpose.
+Les erreurs de connexion/lecture sont journalisees et restent explicites.
+
+### Installation manuelle des couts electriques (deux depots)
+
+Sauvegarder `gtb_db`. Les migrations batiment existantes doivent etre installees.
+Les deux scripts 018 sont differents : collecte dans GTBApi, tarifs dans le portail.
+Ne les appliquer qu'une seule fois, sans les confondre avec la migration 017
+du pilotage thermostatique.
+
+```bash
+git -C /home/pierre/dev/gtbapi pull --ff-only &&
+git -C /home/pierre/dev/portailgtb pull --ff-only &&
+sudo -u postgres psql -d gtb_db -v ON_ERROR_STOP=1 < /home/pierre/dev/gtbapi/database/018_energy_collection.sql &&
+sudo -u postgres psql -d gtb_db -v ON_ERROR_STOP=1 < /home/pierre/dev/portailgtb/database/018_electricity_prices.sql
+```
+
+Depuis le repertoire GTBApi, accorder les droits au PGUSER reel :
+
+```bash
+cd /home/pierre/dev/gtbapi &&
+API_PGUSER=$(node --env-file-if-exists=.env -p 'process.env.PGUSER || ""') &&
+test -n "$API_PGUSER" &&
+sudo -u postgres psql -d gtb_db -v ON_ERROR_STOP=1 -v energy_role="$API_PGUSER" <<'SQL'
+GRANT USAGE ON SCHEMA public TO :"energy_role";
+GRANT SELECT ON public.gtb_objects TO :"energy_role";
+GRANT SELECT, INSERT, UPDATE ON public.gtb_energy_sources TO :"energy_role";
+GRANT SELECT, INSERT ON public.gtb_energy_readings TO :"energy_role";
+GRANT USAGE, SELECT ON SEQUENCE public.gtb_energy_sources_id_seq TO :"energy_role";
+SQL
+```
+
+Puis accorder les droits au PGUSER reel du portail :
+
+```bash
+cd /home/pierre/dev/portailgtb &&
+PORTAL_PGUSER=$(node --env-file-if-exists=.env -p 'process.env.PGUSER || ""') &&
+test -n "$PORTAL_PGUSER" &&
+sudo -u postgres psql -d gtb_db -v ON_ERROR_STOP=1 -v portal_role="$PORTAL_PGUSER" <<'SQL'
+GRANT SELECT ON public.gtb_energy_sources, public.gtb_energy_readings TO :"portal_role";
+GRANT SELECT, INSERT, UPDATE ON public.gtb_electricity_prices TO :"portal_role";
+SQL
+```
+
+Configurer les variables de collecte dans `.env` de GTBApi (conserver `PG*`),
+puis `pm2 restart gtb-api --update-env` et `pm2 restart cordongtb --update-env`.
+Ctrl+F5, ouvrir **Supervision > Energie**, saisir le tarif **HT par kWh**
+du contrat du batiment pour l'annee civile, enregistrer. Pas de nouveau jeton
+necessaire pour l'etat de collecte. Aucun tarif du fournisseur n'est telecharge
+automatiquement ; le prix du contrat est saisi explicitement.
+
+Tests : `node --test test/energy.test.js`, avec moteur PostgreSQL isole et
+lectures Modbus simulees. Aucun compteur de production n'est contacte.
+
 ## Compteur LETTEL MCX4-300CT-M
 
 Profil **`lettel-mcx4-300ct-m`**, compteur MID a raccordement par TC /1A ou /5A.
