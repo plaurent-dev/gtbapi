@@ -2,6 +2,59 @@
 
 API Node.js pour lire un compteur via le convertisseur Waveshare RS485-to-POE-Eth(B) et exposer les mesures en REST.
 
+## Compteur LETTEL MCX4-300CT-M
+
+Profil **`lettel-mcx4-300ct-m`**, compteur MID a raccordement par TC /1A ou /5A.
+La source est la [fiche fabricant MCX4-30XCT](https://lettel.com/fr/produit/compteur-modbus-tc-mcx4-30xct/)
+et sa [table Modbus officielle](https://lettel.com/wp-content/uploads/2026/03/MCX4_table_modbus_fr.pdf)
+(pp. 1-4 et exemple p. 17). Elle ne doit pas etre remplacee par les adresses
+d'un Eastron ou d'une autre variante MCX.
+
+Lecture uniquement **FC04** (`input`), adresses PDU zero-based, deux registres
+par mesure, **float32 IEEE 754 big-endian, mot fort en premier**. L'exemple
+fabricant `43 66 33 34` est decode en environ 230,2 V. Ne pas soustraire 1
+aux adresses de cette table. Pas de FC03 de configuration, de changement
+d'adresse, d'ecriture des rapports TC/PT ou de remise a zero des index.
+
+Les 37 champs couvrent :
+- tensions, courants, puissances active/reactive/apparente et facteurs de
+  puissance L1/L2/L3 ;
+- tensions composees L1-L2/L2-L3/L3-L1, frequence et puissances totales ;
+- somme/moyenne des courants, tension simple moyenne et courant du neutre ;
+- energies actives importee/exportee/totale (`0x0500/02/04`), energies
+  reactives importee/exportee/totale (`0x0508/0A/0C`) et apparente (`0x0510`).
+
+Les champs totaux reprennent les noms existants `active_power_w`,
+`import_energy_kwh`, etc. `voltage_v` est ici la **moyenne des tensions simples**
+et `current_a` la **moyenne des courants** ; `total_current_a` est leur somme.
+Les champs de phase sont `voltage_l1_v`, `current_l1_a`,
+`active_power_l1_w`, `reactive_power_l1_var`, `apparent_power_l1_va`,
+`power_factor_l1`, etc. La puissance est en W/var/VA, les energies en
+kWh/kvarh/kVAh : aucune multiplication TC/PT supplementaire n'est appliquee
+aux mesures deja fournies par le compteur. Verifier le rapport et le sens
+des TC configures dans le materiel en comparant avec son afficheur.
+Les energies importee/exportee et leur somme ne sont pas un index net.
+Les valeurs negatives et zero sont conservees ; reponse mal formee ou float
+non fini => erreur explicite, sans succes partiel ni valeur fictive.
+
+Cible confirmee pour le site : passerelle **10.107.31.5:4196**, compteur **ID 3**.
+Le profil conserve l'adresse usine par defaut 1 pour les autres installations ;
+**toujours preciser `unitId=3` pour ce compteur**. Les parametres RS485 de la
+passerelle doivent correspondre au compteur (table : 9600 bauds par defaut,
+parite et bits de stop configurables).
+
+```bash
+curl --fail-with-body 'http://127.0.0.1:7001/api/v1/meter/read-profile?host=10.107.31.5&port=4196&unitId=3&profile=lettel-mcx4-300ct-m'
+```
+
+Le port HTTP 7001 correspond au service GTBApi du site ; adapter uniquement
+si sa configuration differe. Mettre a jour les deux depots et redemarrer
+`gtb-api` et `cordongtb`, puis Ctrl+F5. Aucune migration PostgreSQL ou
+dependance nouvelle. Le portail charge automatiquement le profil expose par
+GTBApi ; son changement ajoute les libelles francais pour les mesures par phase.
+Les tests utilisent une reponse Modbus simulee avec les adresses officielles,
+pas le compteur de production : verifier la premiere lecture sur le materiel.
+
 ## Thermostats NodOn : API et calendrier optionnels
 
 Le service de pilotage est **desactive par defaut**. Il ne concerne que les

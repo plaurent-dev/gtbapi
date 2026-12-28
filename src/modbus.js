@@ -46,6 +46,29 @@ const PROFILE_DEFINITIONS = {
       { name: "total_energy_kwh", type: "input", address: 0x0156, count: 2, decode: "float32be" }
     ]
   },
+  "lettel-mcx4-300ct-m": {
+    defaultUnitId: 1,
+    // LETTEL MCX4_table_modbus_fr.pdf, pp. 1-4 and 17: FC04, PDU addresses, float32 high word first.
+    fields: [
+      ...[
+        ["voltage", "v", 0x0000], ["current", "a", 0x0006],
+        ["active_power", "w", 0x000c], ["reactive_power", "var", 0x0012],
+        ["apparent_power", "va", 0x0018], ["power_factor", "", 0x001e]
+      ].flatMap(([name, unit, address]) => [1, 2, 3].map(phase => ({
+        name: `${name}_l${phase}${unit ? `_${unit}` : ""}`,
+        type: "input", address: address + (phase - 1) * 2, count: 2, decode: "float32be"
+      }))),
+      ...[
+        ["voltage_l1_l2_v", 0x002a], ["voltage_l2_l3_v", 0x002c], ["voltage_l3_l1_v", 0x002e],
+        ["frequency_hz", 0x0030], ["active_power_w", 0x0032], ["reactive_power_var", 0x0034],
+        ["apparent_power_va", 0x0036], ["power_factor", 0x0038], ["total_current_a", 0x003c],
+        ["voltage_v", 0x003e], ["current_a", 0x0042], ["neutral_current_a", 0x0044],
+        ["import_energy_kwh", 0x0500], ["export_energy_kwh", 0x0502], ["total_energy_kwh", 0x0504],
+        ["import_reactive_energy_kvarh", 0x0508], ["export_reactive_energy_kvarh", 0x050a],
+        ["total_reactive_energy_kvarh", 0x050c], ["apparent_energy_kvah", 0x0510]
+      ].map(([name, address]) => ({ name, type: "input", address, count: 2, decode: "float32be" }))
+    ]
+  },
   "ts85-b": {
     defaultUnitId: 1,
     fields: [
@@ -380,11 +403,14 @@ async function readDeviceProfile({
           ? `Reponse CORRIGO invalide : ${field.name}` : "Etat de relais invalide");
         output[field.name] = Number(bit);
       } else {
-        if (profile === "corrigo-etd2" && (!Array.isArray(readResult.data) || readResult.data.length !== field.count
+        if (["corrigo-etd2", "lettel-mcx4-300ct-m"].includes(profile) && (!Array.isArray(readResult.data) || readResult.data.length !== field.count
           || readResult.data.some(value => !Number.isInteger(value) || value < 0 || value > 65535))) {
-          throw new Error(`Reponse CORRIGO invalide : ${field.name}`);
+          throw new Error(`Reponse ${profile === "corrigo-etd2" ? "CORRIGO" : "LETTEL"} invalide : ${field.name}`);
         }
         output[field.name] = decodeByType(field.decode, readResult.data);
+        if (profile === "lettel-mcx4-300ct-m" && !Number.isFinite(output[field.name])) {
+          throw new Error(`Valeur LETTEL non finie : ${field.name}`);
+        }
       }
     }
 
