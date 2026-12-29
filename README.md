@@ -293,8 +293,12 @@ utilise les verrous PostgreSQL par appareil : une seconde instance du service
 ne doit pas envoyer la meme intention. Une intention est enregistree **avant**
 l'appel reseau ; un crash ou delai depasse reste explicitement incertain.
 
-La commande binaire est F5, uniquement l'octet de consigne, tous les autres
-parametres a `80`, suivie de F4 pour demander la relecture. Port 2, classe A,
+La commande binaire est **F5 seule (8 octets)**, uniquement l'octet de consigne,
+tous les autres parametres a `80`, **sans F4 ajoutee a la trame**. Par exemple,
+21 C donne `F5 80 80 2A 80 80 80 80`. La confirmation reste basee sur les
+uplinks du thermostat ; aucun second downlink de relecture n'est ajoute.
+Lors des essais sur une tete radio 0.4.31, F5 seule a fait remonter la nouvelle
+consigne, contrairement a la trame combinee F5+F4. Port 2, classe A,
 non confirme, non prechiffre ; aucun FF, fermeture forcee, changement de mode
 ou d'intervalle radio. L'identite appareil/application/profil/tenant est
 reverifiee via gRPC avant chaque nouvel envoi.
@@ -321,6 +325,22 @@ Une seule tentative est faite par plage/revision, sans spam de downlinks.
 Apres expiration ou echec, corriger la cause et utiliser **Redemander la consigne
 actuelle**, ou attendre le prochain changement de plage. Les changements
 locaux sur le robinet ne sont pas ecrases toutes les trente secondes.
+
+Pour deployer la correction F5 seule sur un service thermostats deja installe,
+aucune nouvelle migration, dependance ou variable n'est necessaire :
+
+```bash
+cd /home/pierre/dev/gtbapi &&
+git pull --ff-only &&
+pm2 restart gtb-api --update-env
+```
+
+Le redemarrage ne renvoie pas une intention deja journalisee. Apres verification
+que la file ChirpStack est vide, reactiver et enregistrer le planning s'il a ete
+suspendu pour le test ; s'il est deja actif, utiliser une seule fois
+**Redemander la consigne actuelle**, ou attendre le prochain changement de plage.
+Verifier ensuite la consigne dans un nouvel uplink. Une commande deja en file
+n'est pas remplacee ni supprimee par ce deploiement.
 
 La desactivation individuelle arrete les **nouveaux** envois et termine la
 derogation, mais ne coupe pas le chauffage et ne supprime pas une commande deja

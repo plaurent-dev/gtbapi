@@ -59,6 +59,6 @@ function deadline(state, now) {
 }
 function encodeSetpoint(value) {
   const checked = setpoint.parse(value);
-  return Buffer.from([0xf5, 0x80, 0x80, checked * 2, 0x80, 0x80, 0x80, 0x80, 0xf4]);
+  return Buffer.from([0xf5, 0x80, 0x80, checked * 2, 0x80, 0x80, 0x80, 0x80]);
 }
 module.exports = { settingsSchema, setpoint, defaultSettings, profilePattern, isNodon, localTime, desired, deadline, encodeSetpoint };

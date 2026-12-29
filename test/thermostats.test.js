@@ -48,8 +48,10 @@ test("Paris schedules, exceptions and expiring overrides respect boundaries and 
   assert.equal(desired({ ...state, enabled: false }, Date.now()), null);
 });
 
-test("only half-degree safe setpoints are encoded; NodOn setter preserves all other parameters and requests readback", () => {
-  assert.equal(encodeSetpoint(21.5).toString("hex"), "f580802b80808080f4");
+test("only half-degree safe setpoints are encoded; NodOn setter is standalone and preserves all other parameters", () => {
+  for (const [value, hex] of [[15, "f580801e80808080"], [21, "f580802a80808080"], [21.5, "f580802b80808080"]]) {
+    assert.equal(encodeSetpoint(value).toString("hex"), hex);
+  }
   for (const value of [0, 7, 29, 21.1, NaN, "21", Infinity]) assert.throws(() => encodeSetpoint(value));
   assert.equal(encodeSetpoint(7.5)[3], 15);
   assert.equal(encodeSetpoint(28.5)[3], 57);
@@ -107,7 +109,7 @@ test("durable control is opt-in, idempotent and expires superseded queue items w
   f.foreignQueue(true); await f.service.tick(); assert.equal(f.sent.length, 0);
   assert.match((await f.service.list())[0].worker_error, /File ChirpStack/);
   f.foreignQueue(false); await f.service.tick(); assert.equal(f.sent.length, 1);
-  assert.equal(f.sent[0].bytes.toString("hex"), "f580802a80808080f4");
+  assert.equal(f.sent[0].bytes.toString("hex"), "f580802a80808080");
   assert.equal(f.sent[0].expiresAt, f.time() + 600000);
   await f.service.tick(); assert.equal(f.sent.length, 1);
   const override = { revision: 2, request_id: randomUUID(), setpoint: 23, until: new Date(f.time() + 1800000).toISOString() };
@@ -223,7 +225,7 @@ test("ChirpStack transport checks live identity and sets binary setpoint, class-
   await transport.enqueue(device, encodeSetpoint(21.5), expiry);
   assert.equal(captured.getFPort(), 2); assert.equal(captured.getConfirmed(), false);
   assert.equal(captured.getIsEncrypted(), false);
-  assert.equal(Buffer.from(captured.getData_asU8()).toString("hex"), "f580802b80808080f4");
+  assert.equal(Buffer.from(captured.getData_asU8()).toString("hex"), "f580802b80808080");
   assert.equal(captured.getExpiresAt().toDate().getTime(), expiry);
   remote.setDeviceProfileId(randomUUID());
   await assert.rejects(transport.validate({ dev_eui: device, application_id: applicationId, profile_id: profileId }), /identity changed/);
