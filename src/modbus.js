@@ -370,13 +370,13 @@ async function readRawRegisters({
   });
 }
 
-async function readDeviceProfile({
+async function readProfileFields({
   host,
   profile,
   port = config.MODBUS_PORT,
   unitId,
   timeoutMs = config.MODBUS_TIMEOUT_MS
-}) {
+}, fields) {
   if (!host) {
     throw new Error("Modbus host is required");
   }
@@ -391,7 +391,7 @@ async function readDeviceProfile({
   return withClient(host, port, resolvedUnitId, timeoutMs, async (client) => {
     const output = {};
 
-    for (const field of profileDef.fields) {
+    for (const field of fields || profileDef.fields) {
       let readResult;
       if (field.type === "holding") {
         readResult = await client.readHoldingRegisters(field.address, field.count);
@@ -428,6 +428,16 @@ async function readDeviceProfile({
       data: output
     };
   });
+}
+
+async function readDeviceProfile(options) {
+  return readProfileFields(options);
+}
+
+async function readCorrigoMeasurements({ host, port, unitId, timeoutMs }) {
+  if (!Number.isInteger(unitId) || unitId < 1 || unitId > 247) throw new Error("Explicit CORRIGO Unit ID required");
+  return readProfileFields({ host, port, unitId, timeoutMs, profile: "corrigo-etd2" },
+    PROFILE_DEFINITIONS["corrigo-etd2"].fields.filter(field => field.type === "input"));
 }
 
 const changingGateways = new Set();
@@ -550,6 +560,7 @@ module.exports = {
   discoverUnitIds,
   readRawRegisters,
   readDeviceProfile,
+  readCorrigoMeasurements,
   readEnergyCounters,
   readRelayInputs,
   writeRelay,

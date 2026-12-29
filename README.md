@@ -2,6 +2,111 @@
 
 API Node.js pour lire un compteur via le convertisseur Waveshare RS485-to-POE-Eth(B) et exposer les mesures en REST.
 
+## Historique CTA CORRIGO
+
+La collecte est **optionnelle et desactivee par defaut**. Elle tourne dans
+GTBApi toutes les **60 secondes**, meme portail ferme, et archive les dix
+mesures FC04 du profil `corrigo-etd2` dans `public.mesures_rs485` :
+quatre temperatures (Celsius), deux debits (m3/h), deux pressions (Pa) et
+deux signaux de vannes (V). Aucune commande, consigne, modification de
+configuration, FC02/FC03 supplementaire ou acquittement d'alarme n'est envoye.
+Les lectures directes du portail restent independantes et partagent la
+serialisation Modbus par passerelle dans le processus GTBApi.
+
+Les cibles viennent exclusivement des objets Capteur/Compteur sauvegardes :
+profil CORRIGO, passerelle du meme batiment, port et Unit ID explicites,
+code site du batiment et **`history_sensor_id` explicite**. Un Unit ID ne
+devient jamais automatiquement un identifiant historique. Une CTA sans
+identifiant historique reste uniquement en lecture directe.
+
+Cible souhaitee : **10.107.31.4, Unit ID 100, capteur_id historique 100,
+site CORDON_SMB**. Le port TCP est celui de la passerelle sauvegardee.
+Dans le portail mis a jour, ouvrir **Administration > Zones et equipements**,
+modifier la CTA, renseigner **capteur_id de l'historique = 100**, verifier
+passerelle/Unit ID/profil et enregistrer. Aucun choix de serie n'est requis.
+
+Un doublon de placement du meme appareil n'est collecte qu'une fois.
+Des identites historiques ou cibles physiques ambiguës sont refusees.
+Un verrou PostgreSQL et la verification de la minute deja archivee evitent
+les doubles passages entre instances. Les dix mesures d'un releve ont le
+meme horodatage UTC et sont inserees en une transaction : une erreur annule
+le releve entier. Une erreur de lecture ne copie aucune ancienne valeur et
+n'insere ni zero ni mesure fictive. Un intervalle deja partiellement archive
+est signale, pas complete aveuglement. Les anciens releves ne sont ni modifies
+ni reconstitues ; les courbes commencent a la mise en service.
+
+La table doit permettre plusieurs mesures nommees au meme instant pour un
+capteur. En cas de contrainte incompatible, le releve est annule : verifier
+le schema existant avant d'adapter une contrainte, sans supprimer de donnees.
+Ne pas faire fonctionner une autre collecte du meme capteur en parallele.
+
+### Deploiement sans nouvelle migration
+
+Les migrations batiment et `portailgtb/database/001_history.sql` doivent
+deja etre installees. Si Historique fonctionne pour 1 et 10, il n'y a pas
+de nouvelle migration a appliquer pour cette collecte. Sauvegarder la base,
+puis mettre a jour les deux projets et le portail :
+
+```bash
+git -C /home/pierre/dev/gtbapi pull --ff-only &&
+git -C /home/pierre/dev/portailgtb pull --ff-only &&
+pm2 restart cordongtb --update-env
+```
+
+Accorder les droits au PGUSER reel de GTBApi, de preference distinct d'un
+compte web en lecture seule :
+
+```bash
+cd /home/pierre/dev/gtbapi &&
+API_PGUSER=$(node --env-file-if-exists=.env -p 'process.env.PGUSER || ""') &&
+test -n "$API_PGUSER" &&
+sudo -u postgres psql -d gtb_db -v ON_ERROR_STOP=1 -v history_role="$API_PGUSER" <<'SQL'
+GRANT USAGE ON SCHEMA public TO :"history_role";
+GRANT SELECT ON public.gtb_objects, public.gtb_buildings TO :"history_role";
+GRANT SELECT, INSERT ON public.mesures_rs485 TO :"history_role";
+SQL
+```
+
+Conserver au portail son droit SELECT sur `mesures_rs485`, sans nouveau droit
+d'archivage. Les deux applications doivent utiliser **la meme base PostgreSQL**.
+Le fichier `ecosystem.dev.config.js` cible `gtb_db_restore` : ne pas confondre
+sa configuration de developpement avec la base de production `gtb_db`.
+
+Apres avoir enregistre l'identifiant historique de la CTA dans le portail,
+configurer dans `.env` de GTBApi, en conservant les acces `PG*` :
+
+```dotenv
+CORRIGO_HISTORY_ENABLED=true
+CORRIGO_HISTORY_SUBNET=10.107.31
+```
+
+Pas de nouveau jeton `MEASUREMENTS_API_KEY` requis. Redemarrer et verifier :
+
+```bash
+pm2 restart gtb-api --update-env &&
+curl -sS http://10.62.20.49:7001/api/v1/corrigo-history/status
+```
+
+Verifier que `database` indique bien la base du portail, puis attendre le
+premier passage reussi : `enabled=true`, `sources=1`,
+`last_run` recent et `error=null`. Puis Ctrl+F5, ouvrir **Historique > Details**,
+actualiser le catalogue, choisir **CORDON_SMB > 10.107.31.4 > 100** et afficher.
+La liste reste fondee sur les donnees reellement archivees ; aucun 100 vide
+n'est ajoute artificiellement.
+
+Verification SQL en lecture seule :
+
+```sql
+SELECT mesure, unite, count(*) AS releves, max(time) AS dernier_releve
+FROM public.mesures_rs485
+WHERE site='CORDON_SMB' AND waveshare_ip='10.107.31.4'::inet AND capteur_id=100
+GROUP BY mesure, unite ORDER BY mesure;
+```
+
+Diagnostic : `pm2 logs gtb-api --lines 80 --nostream | grep 'CORRIGO history'`.
+Les tests `test/corrigo-history.test.js` utilisent PostgreSQL isole et des
+lectures simulees, sans contacter la CTA.
+
 ## Collecte d'energie importee pour les projections de cout
 
 La collecte est **optionnelle et desactivee par defaut**. Apres installation

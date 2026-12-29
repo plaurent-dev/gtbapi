@@ -8,6 +8,7 @@ const { publishMeasurements, closePublishers } = require("./publisher");
 const { createRuntime } = require("./lorawan/runtime");
 const { createThermostatRuntime } = require("./thermostats/runtime");
 const { createEnergyRuntime } = require("./energy");
+const { createCorrigoHistoryRuntime } = require("./corrigo-history");
 
 const lorawan = createRuntime(process.env, config, logger);
 app.locals.lorawanStatus = lorawan.status;
@@ -15,6 +16,8 @@ const thermostats = createThermostatRuntime(process.env, config, logger);
 app.locals.thermostats = thermostats;
 const energy = createEnergyRuntime(process.env, config, logger);
 app.locals.energyStatus = energy.status;
+const corrigoHistory = createCorrigoHistoryRuntime(process.env, config, logger);
+app.locals.corrigoHistoryStatus = corrigoHistory.status;
 
 const server = app.listen(config.PORT, () => {
   logger.info({ port: config.PORT }, "GTB API listening");
@@ -55,6 +58,7 @@ async function shutdown(signal) {
     try {
       const results = await Promise.allSettled([
         energy.close(),
+        corrigoHistory.close(),
         thermostats.close(),
         lorawan.close(),
         app.locals.profileInventoryPool?.end(),
