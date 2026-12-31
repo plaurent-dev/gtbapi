@@ -5,10 +5,11 @@ API Node.js pour lire un compteur via le convertisseur Waveshare RS485-to-POE-Et
 ## Historique CTA CORRIGO
 
 La collecte est **optionnelle et desactivee par defaut**. Elle tourne dans
-GTBApi toutes les **60 secondes**, meme portail ferme, et archive les dix
+GTBApi toutes les **60 secondes**, meme portail ferme, et archive les onze
 mesures FC04 du profil `corrigo-etd2` dans `public.mesures_rs485` :
 quatre temperatures (Celsius), deux debits (m3/h), deux pressions (Pa) et
-deux signaux de vannes (V). Aucune commande, consigne, modification de
+deux signaux de vannes (V) et la commande echangeur Y2 `exchanger_signal_v` (V).
+Aucune commande, consigne, modification de
 configuration, FC02/FC03 supplementaire ou acquittement d'alarme n'est envoye.
 Les lectures directes du portail restent independantes et partagent la
 serialisation Modbus par passerelle dans le processus GTBApi.
@@ -28,12 +29,16 @@ passerelle/Unit ID/profil et enregistrer. Aucun choix de serie n'est requis.
 Un doublon de placement du meme appareil n'est collecte qu'une fois.
 Des identites historiques ou cibles physiques ambiguës sont refusees.
 Un verrou PostgreSQL et la verification de la minute deja archivee evitent
-les doubles passages entre instances. Les dix mesures d'un releve ont le
+les doubles passages entre instances. Les onze mesures d'un releve ont le
 meme horodatage UTC et sont inserees en une transaction : une erreur annule
 le releve entier. Une erreur de lecture ne copie aucune ancienne valeur et
 n'insere ni zero ni mesure fictive. Un intervalle deja partiellement archive
 est signale, pas complete aveuglement. Les anciens releves ne sont ni modifies
 ni reconstitues ; les courbes commencent a la mise en service.
+Le nouveau signal Y2 commence au prochain releve complet apres deploiement :
+les anciennes minutes a dix champs ne sont pas completees a posteriori.
+Si le redemarrage intervient pendant une minute deja archivee a dix champs,
+`INCOMPLETE_INTERVAL` peut etre signale jusqu'a la minute suivante.
 
 La table doit permettre plusieurs mesures nommees au meme instant pour un
 capteur. En cas de contrainte incompatible, le releve est annule : verifier
@@ -808,6 +813,7 @@ et alarmes a l'ETD2 sur site, sans bascule automatique d'adresse ou de fonction.
 | `supply_duct_pressure_pa` | 13 | FC04 / 12 | uint16 / 10, Pa |
 | `extract_duct_pressure_pa` | 14 | FC04 / 13 | uint16 / 10, Pa |
 | `heating_valve_signal_v` | 119 | FC04 / 118 | uint16 / 10, V |
+| `exchanger_signal_v` | 120 / 30120 | FC04 / 119 | uint16 / 10, V, plage 0..10 |
 | `cooling_valve_signal_v` | 121 | FC04 / 120 | uint16 / 10, V |
 | `alarm_any` | 184 | FC02 / 183 | 0 normal, 1 alarme |
 | `alarm_filter` | 38 | FC02 / 37 | idem |
@@ -832,6 +838,22 @@ ni une detection du mode actif, ni une preuve de fonctionnement des ventilateurs
 Une sonde/option absente peut renvoyer une valeur non pertinente : comparer
 avec l'installation reelle. Les sorties de vannes sont des signaux de commande,
 pas un retour physique de position.
+
+**Commande de l'echangeur Y2** : `VentActual.Cor_ExchCV1` est documente
+au point 120 dans la [liste Regin Corrigo 3.0, p.18 (facteur 10 p.4)](https://www.regincontrols.com/globalassets/pimmediafiles/documents/corrigo_e_ventilation_variables_for_exoline_and_modbus_3.0_manu_en.pdf)
+et a 30120 dans la [liste Regin Corrigo 3.6, p.20 (facteur 10 p.8)](https://www.regincontrols.com/globalassets/pimmediafiles/documents/corrigo_ventilation_variables_for_exoline_modbus_and_bacnet_3.6_manu_en.pdf).
+La notice VIM decrit le CORRIGO E28-3 Ports V3 (p.109) et la commande Y2
+de la roue a vitesse variable (p.48/62), mais l'omet de sa table simplifiee.
+Le profil conserve sa convention existante point N -> PDU N-1 : FC04,
+adresse 119, un mot, brut 0..100 -> 0..10 V. Une valeur hors plage ou
+un registre non supporte fait echouer explicitement le releve, sans repli
+sur les vannes Y1/Y3 ni valeur zero fictive. Comparer la lecture a l'ETD2
+apres deploiement ; aucune lecture du materiel reel n'a valide cette extension.
+Le portail calcule le **pourcentage de commande** par `volts * 10` pour
+l'affichage uniquement. Ce n'est ni un rendement thermique, ni un retour
+mesure de vitesse de rotation, ni une puissance ou consommation electrique.
+L'historique archive seulement `exchanger_signal_v` en V, sans serie %
+dupliquee. Aucune nouvelle migration, ecriture ou activation BACnet.
 
 Aucun debit n'est calcule depuis le point pression 32 : la table le duplique
 pour soufflage/extraction et son interpretation doit etre confirmee avant usage.

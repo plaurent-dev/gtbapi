@@ -8,8 +8,9 @@ const fields = {
   outdoor_air_temperature_c: "\u00b0C", water_coil_temperature_c: "\u00b0C",
   supply_air_flow_m3_h: "m3/h", extract_air_flow_m3_h: "m3/h",
   supply_duct_pressure_pa: "Pa", extract_duct_pressure_pa: "Pa",
-  heating_valve_signal_v: "V", cooling_valve_signal_v: "V"
+  heating_valve_signal_v: "V", exchanger_signal_v: "V", cooling_valve_signal_v: "V"
 };
+const fieldNames = Object.keys(fields);
 const sourceSchema = z.object({
   site: z.string().min(1).max(200).refine(value => value === value.trim()),
   host: z.ipv4(), port: z.number().int().min(1).max(65535),
@@ -22,20 +23,22 @@ function createCorrigoHistoryCollector({ pool, subnet, logger, now = Date.now, r
     const minute = Math.floor(now() / 60000) * 60000;
     const existing = await client.query(`SELECT time,mesure,unite,valeur FROM public.mesures_rs485
       WHERE site=$1 AND waveshare_ip=$2::inet AND capteur_id=$3
-        AND time >= $4 AND time < $5 AND mesure=ANY($6::text[]) LIMIT 11`,
+        AND time >= $4 AND time < $5 AND mesure=ANY($6::text[]) LIMIT ${fieldNames.length + 1}`,
     [source.site, source.host, source.capteur_id, new Date(minute).toISOString(),
-      new Date(minute + 60000).toISOString(), Object.keys(fields)]);
+      new Date(minute + 60000).toISOString(), fieldNames]);
     if (existing.rows.length) {
-      const complete = existing.rows.length === 10 && new Set(existing.rows.map(row => row.mesure)).size === 10
+      const complete = existing.rows.length === fieldNames.length && new Set(existing.rows.map(row => row.mesure)).size === fieldNames.length
         && new Set(existing.rows.map(row => new Date(row.time).getTime())).size === 1
         && existing.rows.every(row => fields[row.mesure] === row.unite && typeof row.valeur === "number"
-          && Number.isFinite(row.valeur) && new Date(row.time).getTime() <= now());
+          && Number.isFinite(row.valeur) && new Date(row.time).getTime() <= now()
+          && (row.mesure !== "exchanger_signal_v" || row.valeur >= 0 && row.valeur <= 10));
       if (!complete) throw Object.assign(new Error("Historical interval incomplete or duplicated"), { code: "INCOMPLETE_INTERVAL" });
       return;
     }
     const result = await read({ host: source.host, port: source.port, unitId: source.unit_id });
     if (!result || result.profile !== "corrigo-etd2" || result.unitId !== source.unit_id
-      || Object.keys(fields).some(name => typeof result.data?.[name] !== "number" || !Number.isFinite(result.data[name]))) {
+      || fieldNames.some(name => typeof result.data?.[name] !== "number" || !Number.isFinite(result.data[name]))
+      || result.data.exchanger_signal_v < 0 || result.data.exchanger_signal_v > 10) {
       throw Object.assign(new Error("Invalid CORRIGO measurements"), { code: "INVALID_CORRIGO_READING" });
     }
     const time = new Date(now()).toISOString();
