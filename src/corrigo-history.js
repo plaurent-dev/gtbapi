@@ -8,7 +8,7 @@ const fields = {
   outdoor_air_temperature_c: "\u00b0C", water_coil_temperature_c: "\u00b0C",
   supply_air_flow_m3_h: "m3/h", extract_air_flow_m3_h: "m3/h",
   supply_duct_pressure_pa: "Pa", extract_duct_pressure_pa: "Pa",
-  heating_valve_signal_v: "V", exchanger_signal_v: "V", cooling_valve_signal_v: "V"
+  heating_valve_signal_v: "V", exchanger_signal_v: "V", exchanger_efficiency_percent: "%", cooling_valve_signal_v: "V"
 };
 const fieldNames = Object.keys(fields);
 const sourceSchema = z.object({
@@ -31,14 +31,16 @@ function createCorrigoHistoryCollector({ pool, subnet, logger, now = Date.now, r
         && new Set(existing.rows.map(row => new Date(row.time).getTime())).size === 1
         && existing.rows.every(row => fields[row.mesure] === row.unite && typeof row.valeur === "number"
           && Number.isFinite(row.valeur) && new Date(row.time).getTime() <= now()
-          && (row.mesure !== "exchanger_signal_v" || row.valeur >= 0 && row.valeur <= 10));
+          && (row.mesure !== "exchanger_signal_v" || row.valeur >= 0 && row.valeur <= 10)
+          && (row.mesure !== "exchanger_efficiency_percent" || row.valeur >= 0 && row.valeur <= 100));
       if (!complete) throw Object.assign(new Error("Historical interval incomplete or duplicated"), { code: "INCOMPLETE_INTERVAL" });
       return;
     }
     const result = await read({ host: source.host, port: source.port, unitId: source.unit_id });
     if (!result || result.profile !== "corrigo-etd2" || result.unitId !== source.unit_id
       || fieldNames.some(name => typeof result.data?.[name] !== "number" || !Number.isFinite(result.data[name]))
-      || result.data.exchanger_signal_v < 0 || result.data.exchanger_signal_v > 10) {
+      || result.data.exchanger_signal_v < 0 || result.data.exchanger_signal_v > 10
+      || result.data.exchanger_efficiency_percent < 0 || result.data.exchanger_efficiency_percent > 100) {
       throw Object.assign(new Error("Invalid CORRIGO measurements"), { code: "INVALID_CORRIGO_READING" });
     }
     const time = new Date(now()).toISOString();

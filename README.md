@@ -5,10 +5,11 @@ API Node.js pour lire un compteur via le convertisseur Waveshare RS485-to-POE-Et
 ## Historique CTA CORRIGO
 
 La collecte est **optionnelle et desactivee par defaut**. Elle tourne dans
-GTBApi toutes les **60 secondes**, meme portail ferme, et archive les onze
+GTBApi toutes les **60 secondes**, meme portail ferme, et archive les douze
 mesures FC04 du profil `corrigo-etd2` dans `public.mesures_rs485` :
 quatre temperatures (Celsius), deux debits (m3/h), deux pressions (Pa) et
-deux signaux de vannes (V) et la commande echangeur Y2 `exchanger_signal_v` (V).
+deux signaux de vannes (V), la commande echangeur Y2 `exchanger_signal_v` (V)
+et le rendement thermique calcule `exchanger_efficiency_percent` (%).
 Aucune commande, consigne, modification de
 configuration, FC02/FC03 supplementaire ou acquittement d'alarme n'est envoye.
 Les lectures directes du portail restent independantes et partagent la
@@ -29,15 +30,15 @@ passerelle/Unit ID/profil et enregistrer. Aucun choix de serie n'est requis.
 Un doublon de placement du meme appareil n'est collecte qu'une fois.
 Des identites historiques ou cibles physiques ambiguës sont refusees.
 Un verrou PostgreSQL et la verification de la minute deja archivee evitent
-les doubles passages entre instances. Les onze mesures d'un releve ont le
+les doubles passages entre instances. Les douze mesures d'un releve ont le
 meme horodatage UTC et sont inserees en une transaction : une erreur annule
 le releve entier. Une erreur de lecture ne copie aucune ancienne valeur et
 n'insere ni zero ni mesure fictive. Un intervalle deja partiellement archive
 est signale, pas complete aveuglement. Les anciens releves ne sont ni modifies
 ni reconstitues ; les courbes commencent a la mise en service.
-Le nouveau signal Y2 commence au prochain releve complet apres deploiement :
-les anciennes minutes a dix champs ne sont pas completees a posteriori.
-Si le redemarrage intervient pendant une minute deja archivee a dix champs,
+Les nouveaux signaux commencent au prochain releve complet apres deploiement :
+les anciennes minutes a dix ou onze champs ne sont pas completees a posteriori.
+Si le redemarrage intervient pendant une minute deja archivee sans ces champs,
 `INCOMPLETE_INTERVAL` peut etre signale jusqu'a la minute suivante.
 
 La table doit permettre plusieurs mesures nommees au meme instant pour un
@@ -814,6 +815,7 @@ et alarmes a l'ETD2 sur site, sans bascule automatique d'adresse ou de fonction.
 | `extract_duct_pressure_pa` | 14 | FC04 / 13 | uint16 / 10, Pa |
 | `heating_valve_signal_v` | 119 | FC04 / 118 | uint16 / 10, V |
 | `exchanger_signal_v` | 120 / 30120 | FC04 / 119 | uint16 / 10, V, plage 0..10 |
+| `exchanger_efficiency_percent` | 2 / 30002 | FC04 / 1 | uint16 / 10, %, plage 0..100 |
 | `cooling_valve_signal_v` | 121 | FC04 / 120 | uint16 / 10, V |
 | `alarm_any` | 184 | FC02 / 183 | 0 normal, 1 alarme |
 | `alarm_filter` | 38 | FC02 / 37 | idem |
@@ -852,8 +854,30 @@ apres deploiement ; aucune lecture du materiel reel n'a valide cette extension.
 Le portail calcule le **pourcentage de commande** par `volts * 10` pour
 l'affichage uniquement. Ce n'est ni un rendement thermique, ni un retour
 mesure de vitesse de rotation, ni une puissance ou consommation electrique.
-L'historique archive seulement `exchanger_signal_v` en V, sans serie %
-dupliquee. Aucune nouvelle migration, ecriture ou activation BACnet.
+L'historique archive `exchanger_signal_v` en V, sans dupliquer le pourcentage
+de commande. Aucune nouvelle migration, ecriture ou activation BACnet.
+
+**Rendement thermique calcule** : `VentActual.Cor_Efficiency` figure dans la
+liste Regin 3.6 p.13 (30002, facteur 10 p.8) et la liste 3.0 p.12 (point 2).
+FC04/PDU1 lit un mot : brut 753 -> 75,3 %. Ce n'est pas une estimation
+faite par GTBApi et ce n'est pas le pourcentage de commande Y2.
+Une valeur hors 0..100 %, une reponse invalide ou un registre non supporte
+fait echouer explicitement le releve. Aucun remplacement par zero ni calcul
+approximatif de repli. Comparer cette lecture au regulateur sur site.
+
+Le [manuel fonctionnel Regin 3.6, p.40](https://www.regincontrols.com/globalassets/pimmediafiles/documents/corrigo_ventilation_3.6_manu_en.pdf)
+documente le calcul pour une commande echangeur > 5 % (Y2 > 0,5 V) et une
+temperature exterieure < 10 degres C. Hors de ces conditions, un zero
+reporte peut signifier un calcul inactif, pas un echangeur defaillant.
+Le calcul depend des sondes et de la configuration (temperature de rejet
+ou sonde de rendement apres echangeur/avant batterie). Leur presence et
+position ne sont pas confirmees automatiquement par une valeur numerique.
+
+Le portail affiche le rendement avec ces limites et distingue un zero
+reporte dans les conditions actives de **Calcul inactif**. L'historique
+archive la valeur reportee en %, y compris les zeros, sans transformer ni
+reconstituer les anciens releves. Une courbe ou une moyenne peut donc
+inclure des zeros hors conditions : consulter aussi air neuf et Y2.
 
 Aucun debit n'est calcule depuis le point pression 32 : la table le duplique
 pour soufflage/extraction et son interpretation doit etre confirmee avant usage.

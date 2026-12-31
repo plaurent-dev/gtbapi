@@ -12,7 +12,7 @@ const expected = {
   outdoor_air_temperature_c: -3, water_coil_temperature_c: 0,
   supply_air_flow_m3_h: 3508, extract_air_flow_m3_h: 3517,
   supply_duct_pressure_pa: 416.1, extract_duct_pressure_pa: 418.1,
-  heating_valve_signal_v: 2.2, exchanger_signal_v: 7.5, cooling_valve_signal_v: 0
+  heating_valve_signal_v: 2.2, exchanger_signal_v: 7.5, exchanger_efficiency_percent: 75.3, cooling_valve_signal_v: 0
 };
 function mockModbus(context, read) {
   const calls = [];
@@ -24,14 +24,14 @@ function mockModbus(context, read) {
   });
   return calls;
 }
-test("CORRIGO history reads eleven FC04 measurements including Y2, preserving zero and negative temperature", async context => {
-  const words = { 6: 231, 8: 205, 0: 65506, 18: 0, 14: 3508, 15: 3517, 12: 4161, 13: 4181, 118: 22, 119: 75, 120: 0 };
+test("CORRIGO history reads twelve FC04 measurements including Y2 and efficiency, preserving zero and negative temperature", async context => {
+  const words = { 6: 231, 8: 205, 0: 65506, 18: 0, 14: 3508, 15: 3517, 12: 4161, 13: 4181, 118: 22, 119: 75, 1: 753, 120: 0 };
   const calls = mockModbus(context, async address => [words[address]]);
   for (const method of ["readHoldingRegisters", "readDiscreteInputs", "readCoils", "writeRegister", "writeRegisters", "writeCoil"]) {
     context.mock.method(ModbusRTU.prototype, method, () => assert.fail("History must only read FC04 measurements"));
   }
   assert.deepEqual(await readCorrigoMeasurements(target), { profile: "corrigo-etd2", unitId: 100, data: expected });
-  assert.deepEqual(calls.filter(row => row.address !== undefined).map(row => row.address), [6, 8, 0, 18, 14, 15, 12, 13, 118, 119, 120]);
+  assert.deepEqual(calls.filter(row => row.address !== undefined).map(row => row.address), [6, 8, 0, 18, 14, 15, 12, 13, 118, 119, 1, 120]);
   assert.ok(calls.filter(row => row.address !== undefined).every(row => row.unitId === 100 && row.count === 1));
   assert.deepEqual(calls.at(-1), { closed: true });
   await assert.rejects(readCorrigoMeasurements({ ...target, unitId: undefined }), /Explicit CORRIGO Unit ID/);
@@ -96,12 +96,13 @@ test("saved CORRIGO sources produce real catalogue ID100, deduplicate workers an
   assert.equal(collector.status.sources, 1); assert.equal(collector.status.error, null);
   assert.deepEqual((await db.query("SELECT DISTINCT capteur_id FROM public.mesures_rs485 ORDER BY capteur_id")).rows.map(row => row.capteur_id), [1, 10, 100]);
   const archived = (await db.query("SELECT * FROM public.mesures_rs485 WHERE capteur_id=100 ORDER BY mesure")).rows;
-  assert.equal(archived.length, 11);
+  assert.equal(archived.length, 12);
   assert.ok(archived.every(row => row.site === "CORDON_SMB" && row.waveshare_ip === "10.107.31.4"
     && new Date(row.time).getTime() === time));
   assert.deepEqual(Object.fromEntries(archived.map(row => [row.mesure, row.valeur])), expected);
   assert.equal(archived.find(row => row.mesure === "supply_air_temperature_c").unite, "\u00b0C");
   assert.equal(archived.find(row => row.mesure === "exchanger_signal_v").unite, "V");
+  assert.equal(archived.find(row => row.mesure === "exchanger_efficiency_percent").unite, "%");
   await collector.tick();
   await createCorrigoHistoryCollector(options).tick();
   assert.equal(reads.length, 1, "a sequential second worker does not repeat a complete minute");
@@ -114,24 +115,29 @@ test("saved CORRIGO sources produce real catalogue ID100, deduplicate workers an
   assert.equal(reads.length, 2, "overlapping ticks do not read the bus twice");
   release(); await tick; pause = null; onRead = () => {};
   fail = true; time += 60000; await collector.tick();
-  assert.equal((await db.query("SELECT count(*)::int AS n FROM public.mesures_rs485")).rows[0].n, 24);
+  assert.equal((await db.query("SELECT count(*)::int AS n FROM public.mesures_rs485")).rows[0].n, 26);
   assert.match(collector.status.error, /1 source/); assert.ok(logs.some(row => row.code === "ETIMEDOUT"));
   fail = false; data = { ...expected, outdoor_air_temperature_c: NaN }; time += 60000; await collector.tick();
-  assert.equal((await db.query("SELECT count(*)::int AS n FROM public.mesures_rs485")).rows[0].n, 24);
+  assert.equal((await db.query("SELECT count(*)::int AS n FROM public.mesures_rs485")).rows[0].n, 26);
   assert.ok(logs.some(row => row.code === "INVALID_CORRIGO_READING"));
   for (const value of [undefined, 10.1, -0.1]) {
     data = { ...expected, exchanger_signal_v: value }; time += 60000; await collector.tick();
-    assert.equal((await db.query("SELECT count(*)::int AS n FROM public.mesures_rs485")).rows[0].n, 24);
+    assert.equal((await db.query("SELECT count(*)::int AS n FROM public.mesures_rs485")).rows[0].n, 26);
+    assert.equal(logs.at(-1).code, "INVALID_CORRIGO_READING");
+  }
+  for (const value of [undefined, 100.1, -0.1, NaN]) {
+    data = { ...expected, exchanger_efficiency_percent: value }; time += 60000; await collector.tick();
+    assert.equal((await db.query("SELECT count(*)::int AS n FROM public.mesures_rs485")).rows[0].n, 26);
     assert.equal(logs.at(-1).code, "INVALID_CORRIGO_READING");
   }
   data = expected;
   await db.exec("ALTER TABLE public.mesures_rs485 ADD CONSTRAINT failed_field CHECK(mesure <> 'supply_air_flow_m3_h') NOT VALID");
   time += 60000; await collector.tick();
-  assert.equal((await db.query("SELECT count(*)::int AS n FROM public.mesures_rs485")).rows[0].n, 24, "a later failed field rolls back earlier inserts");
+  assert.equal((await db.query("SELECT count(*)::int AS n FROM public.mesures_rs485")).rows[0].n, 26, "a later failed field rolls back earlier inserts");
   await db.exec("ALTER TABLE public.mesures_rs485 DROP CONSTRAINT failed_field");
   await db.exec("UPDATE public.gtb_objects SET history_sensor_id=300 WHERE id IN (2,3)");
   time += 60000; await collector.tick();
-  assert.equal((await db.query("SELECT count(*)::int AS n FROM public.mesures_rs485 WHERE capteur_id=300")).rows[0].n, 11);
+  assert.equal((await db.query("SELECT count(*)::int AS n FROM public.mesures_rs485 WHERE capteur_id=300")).rows[0].n, 12);
   assert.equal(reads.at(-1).unitId, 100, "historical ID300 is never used as Modbus Unit ID");
   const count = reads.length;
   await db.exec("INSERT INTO public.gtb_objects VALUES(7,1,'meter',1,NULL,NULL,101,'eastron-sdm120ct',300)");
@@ -150,21 +156,38 @@ test("saved CORRIGO sources produce real catalogue ID100, deduplicate workers an
   assert.equal(reads.length, last); assert.ok(logs.some(row => row.code === "INCOMPLETE_INTERVAL"));
   time += 60000;
   const legacyTime = new Date(time).toISOString();
-  for (const [name, value] of Object.entries(expected).filter(([name]) => name !== "exchanger_signal_v")) {
+  for (const [name, value] of Object.entries(expected).filter(([name]) => !["exchanger_signal_v", "exchanger_efficiency_percent"].includes(name))) {
     await db.query(`INSERT INTO public.mesures_rs485 VALUES($1,300,$2,'CORDON_SMB','10.107.31.4',$3,$4)`,
       [legacyTime, value, name, name.endsWith("_c") ? "\u00b0C" : name.endsWith("_pa") ? "Pa" : name.endsWith("_v") ? "V" : "m3/h"]);
   }
   const previousLogs = logs.length;
   await collector.tick();
-  assert.equal(reads.length, last, "an old ten-field interval is not completed with a new-time Y2 value");
+  assert.equal(reads.length, last, "an old ten-field interval is not completed with new-time measurements");
   assert.ok(logs.slice(previousLogs).some(row => row.code === "INCOMPLETE_INTERVAL"));
   time += 60000; await collector.tick();
   assert.equal(reads.length, last + 1);
   assert.equal((await db.query("SELECT count(*)::int AS n FROM public.mesures_rs485 WHERE capteur_id=300 AND time=$1",
-    [new Date(time).toISOString()])).rows[0].n, 11);
+    [new Date(time).toISOString()])).rows[0].n, 12);
   assert.equal((await db.query("SELECT count(*)::int AS n FROM public.mesures_rs485 WHERE capteur_id=300 AND time=$1",
     [legacyTime])).rows[0].n, 10, "the legacy interval remains unchanged");
-  await collector.close(); await collector.tick(); assert.equal(reads.length, last + 1);
+  time += 60000;
+  const oldY2Time = new Date(time).toISOString();
+  for (const [name, value] of Object.entries(expected).filter(([name]) => name !== "exchanger_efficiency_percent")) {
+    await db.query(`INSERT INTO public.mesures_rs485 VALUES($1,300,$2,'CORDON_SMB','10.107.31.4',$3,$4)`,
+      [oldY2Time, value, name, name.endsWith("_c") ? "\u00b0C" : name.endsWith("_pa") ? "Pa" : name.endsWith("_v") ? "V" : "m3/h"]);
+  }
+  await collector.tick();
+  assert.equal(reads.length, last + 1, "an eleven-field interval is not backfilled with a new-time efficiency");
+  assert.equal((await db.query("SELECT count(*)::int AS n FROM public.mesures_rs485 WHERE capteur_id=300 AND time=$1",
+    [oldY2Time])).rows[0].n, 11);
+  data = { ...expected, exchanger_efficiency_percent: 0, outdoor_air_temperature_c: 12 };
+  time += 60000; await collector.tick();
+  const reported = (await db.query("SELECT mesure,valeur FROM public.mesures_rs485 WHERE capteur_id=300 AND time=$1",
+    [new Date(time).toISOString()])).rows;
+  assert.equal(reported.length, 12);
+  assert.equal(reported.find(row => row.mesure === "exchanger_efficiency_percent").valeur, 0,
+    "raw reported zero outside calculation conditions is archived unchanged, not replaced or recomputed");
+  await collector.close(); await collector.tick(); assert.equal(reads.length, last + 2);
 });
 test("CORRIGO history is opt-in and reports busy locks, missing configuration and failed database connections", async () => {
   const logger = { error() {} };

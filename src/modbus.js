@@ -92,6 +92,8 @@ const PROFILE_DEFINITIONS = {
       { name: "heating_valve_signal_v", type: "input", address: 118, count: 1, decode: "uint16_tenths" },
       // Regin Corrigo ventilation 3.0 p.18 / 3.6 p.20: Cor_ExchCV1, point 120, scale 10.
       { name: "exchanger_signal_v", type: "input", address: 119, count: 1, decode: "uint16_tenths" },
+      // Regin Corrigo 3.6 p.13 (scale 10 p.8): Cor_Efficiency, point 30002.
+      { name: "exchanger_efficiency_percent", type: "input", address: 1, count: 1, decode: "uint16_tenths" },
       { name: "cooling_valve_signal_v", type: "input", address: 120, count: 1, decode: "uint16_tenths" },
       ...[
         ["alarm_any", 184], ["alarm_filter", 38], ["alarm_supply_fan", 33],
@@ -420,6 +422,9 @@ async function readProfileFields({
         output[field.name] = decodeByType(field.decode, readResult.data);
         if (profile === "corrigo-etd2" && field.name === "exchanger_signal_v" && output[field.name] > 10) {
           throw new Error(`Reponse CORRIGO invalide : ${field.name} (signal attendu entre 0 et 10 V)`);
+        }
+        if (profile === "corrigo-etd2" && field.name === "exchanger_efficiency_percent" && output[field.name] > 100) {
+          throw new Error(`Reponse CORRIGO invalide : ${field.name} (rendement attendu entre 0 et 100 %)`);
         }
         if (profile === "lettel-mcx4-300ct-m" && !Number.isFinite(output[field.name])) {
           throw new Error(`Valeur LETTEL non finie : ${field.name}`);
